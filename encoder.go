@@ -152,7 +152,83 @@ func (enc *Encoder) Encode(pcm []int16, data []byte) (int, error) {
 
 	// For output, we need to allocate memory. The 'data' slice is the Go buffer.
 	// We need to allocate Wasm memory of the same size for Opus to write into.
-	dataWasmPtr, err := enc.wctx.writeToMemory(ctx, make([]byte, len(data))) // Allocate and get ptr
+	for i := range data {
+		data[i] = 0
+	}
+
+	dataWasmPtr, err := enc.wctx.writeToMemory(ctx, data) // Allocate and get ptr
+	if err != nil {
+		return 0, fmt.Errorf("failed to allocate Wasm memory for output data: %w", err)
+	}
+	defer enc.wctx.freeMemory(ctx, dataWasmPtr)
+
+	opusEncode := enc.wctx.functions.OpusEncode
+	if opusEncode == nil {
+		return 0, fmt.Errorf("opus_encode not found in Wasm functions cache")
+	}
+
+	results, err := opusEncode.Call(ctx,
+		uint64(enc.encoderPtr),
+		uint64(pcmPtr),                   // Source PCM in Wasm
+		uint64(int32(samplesPerChannel)), // Frame size
+		uint64(dataWasmPtr),              // Destination for encoded data in Wasm
+		uint64(int32(len(data))),         // max_data_bytes (size of Go buffer 'data')
+	)
+	if err != nil {
+		return 0, fmt.Errorf("opus_encode call failed: %w", err)
+	}
+
+	encodedBytes := int32(results[0])
+	if encodedBytes < 0 {
+		return 0, Error(int(encodedBytes)) // Error is a type in wasm_context.go or defined locally
+	}
+
+	// Read encoded data back from Wasm memory (dataWasmPtr) into the Go slice 'data'
+	if uint32(encodedBytes) > uint32(len(data)) {
+		return 0, fmt.Errorf("opus_encode reported %d bytes, but buffer has %d", encodedBytes, len(data))
+	}
+	encodedResult, ok := enc.wctx.module.Memory().Read(dataWasmPtr, uint32(encodedBytes))
+	if !ok {
+		return 0, fmt.Errorf("failed to read encoded data from Wasm memory: %d, %d", dataWasmPtr, encodedBytes)
+	}
+	copy(data, encodedResult)
+
+	return int(encodedBytes), nil
+}
+
+// EncodeByte raw PCM data (byte) and store the result in the supplied buffer.
+func (enc *Encoder) EncodeByte(pcmBytes []byte, data []byte) (int, error) {
+	if enc.encoderPtr == 0 {
+		return 0, errEncUninitialized
+	}
+	if len(pcmBytes) == 0 {
+		return 0, fmt.Errorf("opus: no PCM data supplied")
+	}
+	if len(data) == 0 {
+		return 0, fmt.Errorf("opus: no target buffer for encoded data")
+	}
+	if (len(pcmBytes)/2)%enc.channels != 0 {
+		return 0, fmt.Errorf("opus: input buffer length must be multiple of channels")
+	}
+
+	ctx := context.Background()
+	samplesPerChannel := (len(pcmBytes) / 2) / enc.channels
+	if enc.wctx == nil {
+		return 0, errEncUninitialized // Or a more specific error
+	}
+	pcmPtr, err := enc.wctx.writeToMemory(ctx, pcmBytes)
+	if err != nil {
+		return 0, fmt.Errorf("failed to write PCM to Wasm memory: %w", err)
+	}
+	defer enc.wctx.freeMemory(ctx, pcmPtr)
+
+	// For output, we need to allocate memory. The 'data' slice is the Go buffer.
+	// We need to allocate Wasm memory of the same size for Opus to write into.
+	for i := range data {
+		data[i] = 0
+	}
+
+	dataWasmPtr, err := enc.wctx.writeToMemory(ctx, data) // Allocate and get ptr
 	if err != nil {
 		return 0, fmt.Errorf("failed to allocate Wasm memory for output data: %w", err)
 	}
@@ -219,7 +295,11 @@ func (enc *Encoder) EncodeFloat32(pcm []float32, data []byte) (int, error) {
 	}
 	defer enc.wctx.freeMemory(ctx, pcmPtr)
 
-	dataWasmPtr, err := enc.wctx.writeToMemory(ctx, make([]byte, len(data))) // Allocate for output
+	for i := range data {
+		data[i] = 0
+	}
+
+	dataWasmPtr, err := enc.wctx.writeToMemory(ctx, data) // Allocate for output
 	if err != nil {
 		return 0, fmt.Errorf("failed to allocate Wasm memory for output data: %w", err)
 	}

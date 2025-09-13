@@ -133,21 +133,12 @@ func initWasm(ctx context.Context, wasmBinary []byte) error {
 		rt := wazero.NewRuntime(initCtx)
 		wasi_snapshot_preview1.MustInstantiate(initCtx, rt)
 
-		compiledModule, err := rt.CompileModule(initCtx, wasmBinary)
-		if err != nil {
-			wasmInitErr = fmt.Errorf("failed to compile wasm module: %w", err)
-			log.Printf("initWasm: %v", wasmInitErr)
-			rt.Close(initCtx)
-			return
-		}
-
 		cfg := wazero.NewModuleConfig().WithName("opus-global")
-		mod, err := rt.InstantiateModule(initCtx, compiledModule, cfg)
+		mod, err := rt.InstantiateWithConfig(ctx, wasmBinary, cfg)
 		if err != nil {
 			wasmInitErr = fmt.Errorf("failed to instantiate wasm module: %w", err)
 			log.Printf("initWasm: %v", wasmInitErr)
 			rt.Close(initCtx)
-			compiledModule.Close(initCtx)
 			return
 		}
 
@@ -217,8 +208,7 @@ func initWasm(ctx context.Context, wasmBinary []byte) error {
 		if wasmInitErr != nil {
 			// If any function failed to load, wasmInitErr is set. Clean up.
 			rt.Close(initCtx)
-			compiledModule.Close(initCtx)
-			mod.Close(initCtx) // mod might be nil if instantiation failed earlier, but Close handles nil.
+			mod.Close(initCtx)
 			return
 		}
 
